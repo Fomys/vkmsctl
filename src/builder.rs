@@ -15,6 +15,8 @@
 use std::fs;
 use std::io;
 use std::os;
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_valid::json::FromJsonValue;
@@ -139,7 +141,7 @@ impl VkmsDeviceBuilder {
         }
     }
 
-    pub fn from_json(json_path: &str) -> Result<Self, io::Error> {
+    pub fn from_json<P: AsRef<Path>>(json_path: P) -> Result<Self, io::Error> {
         let json_str = fs::read_to_string(json_path)?;
 
         let json: serde_json::Value = serde_json::from_str(&json_str)
@@ -157,15 +159,16 @@ impl VkmsDeviceBuilder {
     /// # Errors
     ///
     /// Returns an error if the VKMS device cannot be created.
-    pub fn from_fs(configfs_path: &str, name: &str) -> Result<Self, io::Error> {
+    pub fn from_fs<P: AsRef<Path>>(configfs_path: P, name: &str) -> Result<Self, io::Error> {
         let mut device = Self::new(name);
+        let device_path = device.path(configfs_path);
 
         // Set the device enabled status
-        let enabled = fs::read_to_string(format!("{}/enabled", &device.path(configfs_path)))?;
+        let enabled = fs::read_to_string(device_path.join("enabled"))?;
         device = device.enabled(enabled.trim() == "1");
 
         // Create the device planes
-        let planes_path = format!("{}/planes", &device.path(configfs_path));
+        let planes_path = device_path.join("planes");
         for plane_dir in fs::read_dir(&planes_path)? {
             let name = plane_dir?.file_name().to_string_lossy().into_owned();
             let plane = PlaneConfig::from_fs(&planes_path, &name)?;
@@ -173,7 +176,7 @@ impl VkmsDeviceBuilder {
         }
 
         // Create the device CRTCs
-        let crtcs_path = format!("{}/crtcs", &device.path(configfs_path));
+        let crtcs_path = device_path.join("crtcs");
         for crtc_dir in fs::read_dir(&crtcs_path)? {
             let name = crtc_dir?.file_name().to_string_lossy().into_owned();
             let crtc = CrtcConfig::from_fs(&crtcs_path, &name)?;
@@ -181,7 +184,7 @@ impl VkmsDeviceBuilder {
         }
 
         // Create the device encoders
-        let encoders_path = format!("{}/encoders", &device.path(configfs_path));
+        let encoders_path = device_path.join("encoders");
         for encoder_dir in fs::read_dir(&encoders_path)? {
             let name = encoder_dir?.file_name().to_string_lossy().into_owned();
             let encoder = EncoderConfig::from_fs(&encoders_path, &name)?;
@@ -189,7 +192,7 @@ impl VkmsDeviceBuilder {
         }
 
         // Create the device connectors
-        let connectors_path = format!("{}/connectors", &device.path(configfs_path));
+        let connectors_path = device_path.join("connectors");
         for connector_dir in fs::read_dir(&connectors_path)? {
             let name = connector_dir?.file_name().to_string_lossy().into_owned();
             let connector = ConnectorConfig::from_fs(&connectors_path, &name)?;
@@ -204,45 +207,44 @@ impl VkmsDeviceBuilder {
     /// # Errors
     ///
     /// Returns an error if there is a problem disabling or removing the device from the filesystem.
-    pub fn remove(self, configfs_path: &str) -> Result<(), io::Error> {
+    pub fn remove<P: AsRef<Path>>(self, configfs_path: P) -> Result<(), io::Error> {
+        let device_path = self.path(configfs_path);
+        let crtcs_path = device_path.join("crtcs");
+        let planes_path = device_path.join("planes");
+        let encoders_path = device_path.join("encoders");
+        let connectors_path = device_path.join("connectors");
         // Disable the VKMS device
-        fs::write(format!("{}/enabled", &self.path(configfs_path)), b"0")?;
+        fs::write(device_path.join("enabled"), b"0")?;
 
         // Unlink the possible CRTCs and encoders from the planes, encoders and connectors
-        Self::unlink_pipeline_items(
-            &format!("{}/planes", &self.path(configfs_path)),
-            "possible_crtcs",
-        )?;
-        Self::unlink_pipeline_items(
-            &format!("{}/encoders", &self.path(configfs_path)),
-            "possible_crtcs",
-        )?;
-        Self::unlink_pipeline_items(
-            &format!("{}/connectors", &self.path(configfs_path)),
-            "possible_encoders",
-        )?;
+        Self::unlink_pipeline_items(&planes_path, "possible_crtcs")?;
+        Self::unlink_pipeline_items(&encoders_path, "possible_crtcs")?;
+        Self::unlink_pipeline_items(&connectors_path, "possible_encoders")?;
 
         // Remove the planes, CRTCs, encoders and connectors
-        Self::remove_pipeline_items(&format!("{}/planes", &self.path(configfs_path)))?;
-        Self::remove_pipeline_items(&format!("{}/crtcs", &self.path(configfs_path)))?;
-        Self::remove_pipeline_items(&format!("{}/encoders", &self.path(configfs_path)))?;
-        Self::remove_pipeline_items(&format!("{}/connectors", &self.path(configfs_path)))?;
+        Self::remove_pipeline_items(&planes_path)?;
+        Self::remove_pipeline_items(&crtcs_path)?;
+        Self::remove_pipeline_items(&encoders_path)?;
+        Self::remove_pipeline_items(&connectors_path)?;
 
         // At this point, everything else is removed by the kernel and it's safe to remove the
         // device node at /sys/kernel/config/vkms/<device name>
-        fs::remove_dir(self.path(configfs_path))?;
+        fs::remove_dir(&device_path)?;
 
         Ok(())
     }
 
     /// Unlinks all the items in the given link directory.
-    fn unlink_pipeline_items(base_path: &str, link_dir_name: &str) -> Result<(), io::Error> {
+    fn unlink_pipeline_items<P: AsRef<Path>>(
+        base_path: P,
+        link_dir_name: &str,
+    ) -> Result<(), io::Error> {
         for item_dir in fs::read_dir(base_path)? {
-            let item_path = item_dir?.path().to_string_lossy().into_owned();
-            let links_path = format!("{item_path}/{link_dir_name}");
+            let item_path = item_dir?.path();
+            let links_path = item_path.join(link_dir_name);
 
             for link in fs::read_dir(links_path)? {
-                let link_path = link?.path().to_string_lossy().into_owned();
+                let link_path = link?.path();
                 fs::remove_file(link_path)?;
             }
         }
@@ -251,9 +253,9 @@ impl VkmsDeviceBuilder {
     }
 
     /// Removes all the items in the given item directory.
-    fn remove_pipeline_items(base_path: &str) -> Result<(), io::Error> {
+    fn remove_pipeline_items<P: AsRef<Path>>(base_path: P) -> Result<(), io::Error> {
         for item_dir in fs::read_dir(base_path)? {
-            let item_path = item_dir?.path().to_string_lossy().into_owned();
+            let item_path = item_dir?.path();
             fs::remove_dir(item_path)?;
         }
 
@@ -261,8 +263,8 @@ impl VkmsDeviceBuilder {
     }
 
     /// Returns the path to the VKMS device.
-    pub fn path(&self, configfs_path: &str) -> String {
-        format!("{}/vkms/{}", configfs_path, self.name)
+    pub fn path<P: AsRef<Path>>(&self, configfs_path: P) -> PathBuf {
+        configfs_path.as_ref().join("vkms").join(&self.name)
     }
 
     /// Sets the enabled status of the VKMS device.
@@ -300,13 +302,18 @@ impl VkmsDeviceBuilder {
     /// # Errors
     ///
     /// Returns an error if the VKMS device cannot be created.
-    pub fn build(self, configfs_path: &str) -> Result<(), io::Error> {
+    pub fn build<P: AsRef<Path>>(self, configfs_path: P) -> Result<(), io::Error> {
         // Create the device node at /sys/kernel/config/vkms/<device name>
-        fs::create_dir(self.path(configfs_path))?;
+        let device_path = self.path(&configfs_path);
+        let crtcs_path = device_path.join("crtcs");
+        let planes_path = device_path.join("planes");
+        let encoders_path = device_path.join("encoders");
+        let connectors_path = device_path.join("connectors");
+        fs::create_dir(&device_path)?;
 
         // Create the CRTC nodes at /sys/kernel/config/vkms/<device name>/crtcs/<crtc name>
         for crtc in &self.crtcs {
-            let crtc_path = format!("{}/crtcs/{}", &self.path(configfs_path), &crtc.name);
+            let crtc_path = crtcs_path.join(&crtc.name);
             fs::create_dir(&crtc_path)?;
 
             // Set the writeback mode of the CRTC
@@ -315,12 +322,12 @@ impl VkmsDeviceBuilder {
             } else {
                 b"0"
             };
-            fs::write(format!("{}/writeback", &crtc_path), is_writeback)?;
+            fs::write(crtc_path.join("writeback"), is_writeback)?;
         }
 
         // Create the plane nodes at /sys/kernel/config/vkms/<device name>/planes/<plane name>
         for plane in &self.planes {
-            let plane_path = format!("{}/planes/{}", &self.path(configfs_path), &plane.name);
+            let plane_path = planes_path.join(&plane.name);
             fs::create_dir(&plane_path)?;
 
             // Set the type of the plane
@@ -329,36 +336,32 @@ impl VkmsDeviceBuilder {
                 PlaneKind::Primary => b"1",
                 PlaneKind::Cursor => b"2",
             };
-            fs::write(format!("{}/type", &plane_path), kind)?;
+            fs::write(plane_path.join("type"), kind)?;
 
             // Link with the possible CRTCs for the plane
             for crtc in &plane.possible_crtcs {
-                let original_crtc = format!("{}/crtcs/{}", &self.path(configfs_path), &crtc);
-                let linked_crtc = format!("{}/possible_crtcs/{}", &plane_path, &crtc);
+                let original_crtc = crtcs_path.join(crtc);
+                let linked_crtc = plane_path.join("possible_crtcs").join(crtc);
                 os::unix::fs::symlink(&original_crtc, &linked_crtc)?;
             }
         }
 
         // Create the encoder nodes at /sys/kernel/config/vkms/<device name>/encoders/<encoder name>
         for encoder in &self.encoders {
-            let encoder_path = format!("{}/encoders/{}", &self.path(configfs_path), &encoder.name);
+            let encoder_path = encoders_path.join(&encoder.name);
             fs::create_dir(&encoder_path)?;
 
             // Link with the possible CRTCs for the encoder
             for crtc in &encoder.possible_crtcs {
-                let original_crtc = format!("{}/crtcs/{}", &self.path(configfs_path), &crtc);
-                let linked_crtc = format!("{}/possible_crtcs/{}", &encoder_path, &crtc);
+                let original_crtc = crtcs_path.join(crtc);
+                let linked_crtc = encoder_path.join("possible_crtcs").join(crtc);
                 os::unix::fs::symlink(&original_crtc, &linked_crtc)?;
             }
         }
 
         // Create the connector nodes at /sys/kernel/config/vkms/<device name>/connectors/<connector name>
         for connector in &self.connectors {
-            let connector_path = format!(
-                "{}/connectors/{}",
-                &self.path(configfs_path),
-                &connector.name
-            );
+            let connector_path = connectors_path.join(&connector.name);
             fs::create_dir(&connector_path)?;
 
             // Set the status of the connector
@@ -367,20 +370,19 @@ impl VkmsDeviceBuilder {
                 ConnectorStatus::Disconnected => b"2",
                 ConnectorStatus::Unknown => b"3",
             };
-            fs::write(format!("{}/status", &connector_path), status)?;
+            fs::write(connector_path.join("status"), status)?;
 
             // Link with the possible encoders for the connector
             for encoder in &connector.possible_encoders {
-                let original_encoder =
-                    format!("{}/encoders/{}", &self.path(configfs_path), &encoder);
-                let linked_encoder = format!("{}/possible_encoders/{}", &connector_path, &encoder);
+                let original_encoder = encoders_path.join(encoder);
+                let linked_encoder = connector_path.join("possible_encoders").join(encoder);
                 os::unix::fs::symlink(&original_encoder, &linked_encoder)?;
             }
         }
 
         // Enable the VKMS device
         let enabled = if self.enabled { b"1" } else { b"0" };
-        fs::write(format!("{}/enabled", &self.path(configfs_path)), enabled)?;
+        fs::write(device_path.join("enabled"), enabled)?;
 
         Ok(())
     }
@@ -403,12 +405,12 @@ impl PlaneConfig {
     /// # Errors
     ///
     /// Returns an error if the plane cannot be created.
-    pub fn from_fs(planes_path: &str, name: &str) -> Result<Self, io::Error> {
+    pub fn from_fs<P: AsRef<Path>>(planes_path: P, name: &str) -> Result<Self, io::Error> {
         let mut plane = Self::new(name);
-        let plane_path = format!("{planes_path}/{name}");
+        let plane_path = planes_path.as_ref().join(name);
 
         // Set the type of the plane
-        let kind_str = fs::read_to_string(format!("{}/type", &plane_path))?;
+        let kind_str = fs::read_to_string(plane_path.join("type"))?;
         let kind = match kind_str.trim() {
             "0" => PlaneKind::Overlay,
             "1" => PlaneKind::Primary,
@@ -423,7 +425,7 @@ impl PlaneConfig {
         plane = plane.kind(kind);
 
         // Set the possible CRTCs for the plane
-        let possible_crtcs_path = format!("{}/possible_crtcs", &plane_path);
+        let possible_crtcs_path = plane_path.join("possible_crtcs");
         let mut possible_crtcs = Vec::new();
         for possible_crtc_link in fs::read_dir(possible_crtcs_path)? {
             let target = fs::read_link(possible_crtc_link?.path())?;
@@ -464,12 +466,12 @@ impl CrtcConfig {
     /// # Errors
     ///
     /// Returns an error if the CRTC cannot be created.
-    pub fn from_fs(crtcs_path: &str, name: &str) -> Result<Self, io::Error> {
+    pub fn from_fs<P: AsRef<Path>>(crtcs_path: P, name: &str) -> Result<Self, io::Error> {
         let mut crtc = Self::new(name);
-        let crtc_path = format!("{crtcs_path}/{name}");
+        let crtc_path = crtcs_path.as_ref().join(name);
 
         // Set if the writeback is enabled or not
-        let is_writeback_enabled = fs::read_to_string(format!("{}/writeback", &crtc_path))?;
+        let is_writeback_enabled = fs::read_to_string(crtc_path.join("writeback"))?;
         crtc = crtc.writeback_enabled(is_writeback_enabled.trim() == "1");
 
         Ok(crtc)
@@ -498,12 +500,12 @@ impl EncoderConfig {
     /// # Errors
     ///
     /// Returns an error if the encoder cannot be created.
-    pub fn from_fs(encoders_path: &str, name: &str) -> Result<Self, io::Error> {
+    pub fn from_fs<P: AsRef<Path>>(encoders_path: P, name: &str) -> Result<Self, io::Error> {
         let mut encoder = Self::new(name);
-        let encoder_path = format!("{encoders_path}/{name}");
+        let encoder_path = encoders_path.as_ref().join(name);
 
         // Set the possible CRTCs for the encoder
-        let possible_crtcs_path = format!("{}/possible_crtcs", &encoder_path);
+        let possible_crtcs_path = encoder_path.join("possible_crtcs");
         let mut possible_crtcs = Vec::new();
         for possible_crtc_link in fs::read_dir(possible_crtcs_path)? {
             let target = fs::read_link(possible_crtc_link?.path())?;
@@ -539,12 +541,12 @@ impl ConnectorConfig {
     /// # Errors
     ///
     /// Returns an error if the connector cannot be created.
-    pub fn from_fs(connectors_path: &str, name: &str) -> Result<Self, io::Error> {
+    pub fn from_fs<P: AsRef<Path>>(connectors_path: P, name: &str) -> Result<Self, io::Error> {
         let mut connector = Self::new(name);
-        let connector_path = format!("{connectors_path}/{name}");
+        let connector_path = connectors_path.as_ref().join(name);
 
         // Set the status of the connector
-        let status = fs::read_to_string(format!("{}/status", &connector_path))?;
+        let status = fs::read_to_string(connector_path.join("status"))?;
         let status = match status.trim() {
             "1" => ConnectorStatus::Connected,
             "2" => ConnectorStatus::Disconnected,
@@ -559,7 +561,7 @@ impl ConnectorConfig {
         connector = connector.status(status);
 
         // Set the possible encoders for the connector
-        let possible_encoders_path = format!("{}/possible_encoders", &connector_path);
+        let possible_encoders_path = connector_path.join("possible_encoders");
         let mut possible_encoders = Vec::new();
         for possible_encoder_link in fs::read_dir(possible_encoders_path)? {
             let target = fs::read_link(possible_encoder_link?.path())?;
