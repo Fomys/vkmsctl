@@ -23,9 +23,6 @@ use serde_valid::Validate;
 /// VKMS device builder.
 #[derive(Debug, Deserialize, Serialize, Validate)]
 pub struct VkmsDeviceBuilder {
-    /// Path to the configfs directory, usually `/sys/kernel/config`.
-    #[serde(skip)]
-    configfs_path: String,
     /// Name of the VKMS device, used as the name of the device node in configfs, for example:
     /// `/sys/kernel/config/vkms/<device name>`.
     #[validate(min_length = 1)]
@@ -131,9 +128,8 @@ pub struct ConnectorConfig {
 impl VkmsDeviceBuilder {
     /// Creates a new VKMS device builder. See the `VkmsDeviceBuilder` struct documentation for
     /// more information.
-    pub fn new(configfs_path: &str, name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         VkmsDeviceBuilder {
-            configfs_path: configfs_path.to_owned(),
             name: name.to_owned(),
             enabled: false,
             planes: Vec::new(),
@@ -143,17 +139,14 @@ impl VkmsDeviceBuilder {
         }
     }
 
-    pub fn from_json(configfs_path: &str, json_path: &str) -> Result<Self, io::Error> {
+    pub fn from_json(json_path: &str) -> Result<Self, io::Error> {
         let json_str = fs::read_to_string(json_path)?;
 
         let json: serde_json::Value = serde_json::from_str(&json_str)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let mut builder = Self::from_json_value(json)
+        let builder = Self::from_json_value(json)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-        // Add `#[serde(skip)]` fields
-        builder.configfs_path = configfs_path.to_owned();
 
         Ok(builder)
     }
@@ -165,14 +158,14 @@ impl VkmsDeviceBuilder {
     ///
     /// Returns an error if the VKMS device cannot be created.
     pub fn from_fs(configfs_path: &str, name: &str) -> Result<Self, io::Error> {
-        let mut device = Self::new(configfs_path, name);
+        let mut device = Self::new(name);
 
         // Set the device enabled status
-        let enabled = fs::read_to_string(format!("{}/enabled", &device.path()))?;
+        let enabled = fs::read_to_string(format!("{}/enabled", &device.path(configfs_path)))?;
         device = device.enabled(enabled.trim() == "1");
 
         // Create the device planes
-        let planes_path = format!("{}/planes", &device.path());
+        let planes_path = format!("{}/planes", &device.path(configfs_path));
         for plane_dir in fs::read_dir(&planes_path)? {
             let name = plane_dir?.file_name().to_string_lossy().into_owned();
             let plane = PlaneConfig::from_fs(&planes_path, &name)?;
@@ -180,7 +173,7 @@ impl VkmsDeviceBuilder {
         }
 
         // Create the device CRTCs
-        let crtcs_path = format!("{}/crtcs", &device.path());
+        let crtcs_path = format!("{}/crtcs", &device.path(configfs_path));
         for crtc_dir in fs::read_dir(&crtcs_path)? {
             let name = crtc_dir?.file_name().to_string_lossy().into_owned();
             let crtc = CrtcConfig::from_fs(&crtcs_path, &name)?;
@@ -188,7 +181,7 @@ impl VkmsDeviceBuilder {
         }
 
         // Create the device encoders
-        let encoders_path = format!("{}/encoders", &device.path());
+        let encoders_path = format!("{}/encoders", &device.path(configfs_path));
         for encoder_dir in fs::read_dir(&encoders_path)? {
             let name = encoder_dir?.file_name().to_string_lossy().into_owned();
             let encoder = EncoderConfig::from_fs(&encoders_path, &name)?;
@@ -196,7 +189,7 @@ impl VkmsDeviceBuilder {
         }
 
         // Create the device connectors
-        let connectors_path = format!("{}/connectors", &device.path());
+        let connectors_path = format!("{}/connectors", &device.path(configfs_path));
         for connector_dir in fs::read_dir(&connectors_path)? {
             let name = connector_dir?.file_name().to_string_lossy().into_owned();
             let connector = ConnectorConfig::from_fs(&connectors_path, &name)?;
@@ -211,24 +204,33 @@ impl VkmsDeviceBuilder {
     /// # Errors
     ///
     /// Returns an error if there is a problem disabling or removing the device from the filesystem.
-    pub fn remove(self) -> Result<(), io::Error> {
+    pub fn remove(self, configfs_path: &str) -> Result<(), io::Error> {
         // Disable the VKMS device
-        fs::write(format!("{}/enabled", &self.path()), b"0")?;
+        fs::write(format!("{}/enabled", &self.path(configfs_path)), b"0")?;
 
         // Unlink the possible CRTCs and encoders from the planes, encoders and connectors
-        Self::unlink_pipeline_items(&format!("{}/planes", &self.path()), "possible_crtcs")?;
-        Self::unlink_pipeline_items(&format!("{}/encoders", &self.path()), "possible_crtcs")?;
-        Self::unlink_pipeline_items(&format!("{}/connectors", &self.path()), "possible_encoders")?;
+        Self::unlink_pipeline_items(
+            &format!("{}/planes", &self.path(configfs_path)),
+            "possible_crtcs",
+        )?;
+        Self::unlink_pipeline_items(
+            &format!("{}/encoders", &self.path(configfs_path)),
+            "possible_crtcs",
+        )?;
+        Self::unlink_pipeline_items(
+            &format!("{}/connectors", &self.path(configfs_path)),
+            "possible_encoders",
+        )?;
 
         // Remove the planes, CRTCs, encoders and connectors
-        Self::remove_pipeline_items(&format!("{}/planes", &self.path()))?;
-        Self::remove_pipeline_items(&format!("{}/crtcs", &self.path()))?;
-        Self::remove_pipeline_items(&format!("{}/encoders", &self.path()))?;
-        Self::remove_pipeline_items(&format!("{}/connectors", &self.path()))?;
+        Self::remove_pipeline_items(&format!("{}/planes", &self.path(configfs_path)))?;
+        Self::remove_pipeline_items(&format!("{}/crtcs", &self.path(configfs_path)))?;
+        Self::remove_pipeline_items(&format!("{}/encoders", &self.path(configfs_path)))?;
+        Self::remove_pipeline_items(&format!("{}/connectors", &self.path(configfs_path)))?;
 
         // At this point, everything else is removed by the kernel and it's safe to remove the
         // device node at /sys/kernel/config/vkms/<device name>
-        fs::remove_dir(&self.path())?;
+        fs::remove_dir(self.path(configfs_path))?;
 
         Ok(())
     }
@@ -259,8 +261,8 @@ impl VkmsDeviceBuilder {
     }
 
     /// Returns the path to the VKMS device.
-    pub fn path(&self) -> String {
-        format!("{}/vkms/{}", self.configfs_path, self.name)
+    pub fn path(&self, configfs_path: &str) -> String {
+        format!("{}/vkms/{}", configfs_path, self.name)
     }
 
     /// Sets the enabled status of the VKMS device.
@@ -298,13 +300,13 @@ impl VkmsDeviceBuilder {
     /// # Errors
     ///
     /// Returns an error if the VKMS device cannot be created.
-    pub fn build(self) -> Result<(), io::Error> {
+    pub fn build(self, configfs_path: &str) -> Result<(), io::Error> {
         // Create the device node at /sys/kernel/config/vkms/<device name>
-        fs::create_dir(self.path())?;
+        fs::create_dir(self.path(configfs_path))?;
 
         // Create the CRTC nodes at /sys/kernel/config/vkms/<device name>/crtcs/<crtc name>
         for crtc in &self.crtcs {
-            let crtc_path = format!("{}/crtcs/{}", &self.path(), &crtc.name);
+            let crtc_path = format!("{}/crtcs/{}", &self.path(configfs_path), &crtc.name);
             fs::create_dir(&crtc_path)?;
 
             // Set the writeback mode of the CRTC
@@ -318,7 +320,7 @@ impl VkmsDeviceBuilder {
 
         // Create the plane nodes at /sys/kernel/config/vkms/<device name>/planes/<plane name>
         for plane in &self.planes {
-            let plane_path = format!("{}/planes/{}", &self.path(), &plane.name);
+            let plane_path = format!("{}/planes/{}", &self.path(configfs_path), &plane.name);
             fs::create_dir(&plane_path)?;
 
             // Set the type of the plane
@@ -331,7 +333,7 @@ impl VkmsDeviceBuilder {
 
             // Link with the possible CRTCs for the plane
             for crtc in &plane.possible_crtcs {
-                let original_crtc = format!("{}/crtcs/{}", &self.path(), &crtc);
+                let original_crtc = format!("{}/crtcs/{}", &self.path(configfs_path), &crtc);
                 let linked_crtc = format!("{}/possible_crtcs/{}", &plane_path, &crtc);
                 os::unix::fs::symlink(&original_crtc, &linked_crtc)?;
             }
@@ -339,12 +341,12 @@ impl VkmsDeviceBuilder {
 
         // Create the encoder nodes at /sys/kernel/config/vkms/<device name>/encoders/<encoder name>
         for encoder in &self.encoders {
-            let encoder_path = format!("{}/encoders/{}", &self.path(), &encoder.name);
+            let encoder_path = format!("{}/encoders/{}", &self.path(configfs_path), &encoder.name);
             fs::create_dir(&encoder_path)?;
 
             // Link with the possible CRTCs for the encoder
             for crtc in &encoder.possible_crtcs {
-                let original_crtc = format!("{}/crtcs/{}", &self.path(), &crtc);
+                let original_crtc = format!("{}/crtcs/{}", &self.path(configfs_path), &crtc);
                 let linked_crtc = format!("{}/possible_crtcs/{}", &encoder_path, &crtc);
                 os::unix::fs::symlink(&original_crtc, &linked_crtc)?;
             }
@@ -352,7 +354,11 @@ impl VkmsDeviceBuilder {
 
         // Create the connector nodes at /sys/kernel/config/vkms/<device name>/connectors/<connector name>
         for connector in &self.connectors {
-            let connector_path = format!("{}/connectors/{}", &self.path(), &connector.name);
+            let connector_path = format!(
+                "{}/connectors/{}",
+                &self.path(configfs_path),
+                &connector.name
+            );
             fs::create_dir(&connector_path)?;
 
             // Set the status of the connector
@@ -365,7 +371,8 @@ impl VkmsDeviceBuilder {
 
             // Link with the possible encoders for the connector
             for encoder in &connector.possible_encoders {
-                let original_encoder = format!("{}/encoders/{}", &self.path(), &encoder);
+                let original_encoder =
+                    format!("{}/encoders/{}", &self.path(configfs_path), &encoder);
                 let linked_encoder = format!("{}/possible_encoders/{}", &connector_path, &encoder);
                 os::unix::fs::symlink(&original_encoder, &linked_encoder)?;
             }
@@ -373,7 +380,7 @@ impl VkmsDeviceBuilder {
 
         // Enable the VKMS device
         let enabled = if self.enabled { b"1" } else { b"0" };
-        fs::write(format!("{}/enabled", &self.path()), enabled)?;
+        fs::write(format!("{}/enabled", &self.path(configfs_path)), enabled)?;
 
         Ok(())
     }
