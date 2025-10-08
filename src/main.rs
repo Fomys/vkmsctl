@@ -1,12 +1,15 @@
 use clap::{Parser, Subcommand};
 use serde_valid::json::FromJsonReader;
+use serde_valid::json::ToJsonWriter;
 use std::error::Error;
 use std::fs;
 use std::fs::File;
 use std::io;
 use std::io::stdin;
+use std::io::stdout;
 use std::path::Path;
 use std::path::PathBuf;
+use vkmsctl::DrmInfo;
 use vkmsctl::VkmsDeviceBuilder;
 
 #[derive(Parser, Debug)]
@@ -25,6 +28,17 @@ pub enum Commands {
     /// Create a new VKMS device.
     Create {
         /// Path to the JSON file describing the VKMS device.
+        ///
+        /// If not set, use stdin
+        path: Option<PathBuf>,
+    },
+
+    /// Read a "drm_info -j" output and generate a vkms configuration from it
+    ///
+    /// Example usage:
+    ///     drm_info -j | vkmsctl drm-info-to-config | jq .[0] | vkmsctl create
+    DrmInfoToConfig {
+        /// Path to the drm_info output file
         ///
         /// If not set, use stdin
         path: Option<PathBuf>,
@@ -102,6 +116,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let builder = VkmsDeviceBuilder::from_json_reader(reader)?;
             builder.build(configfs_path)?;
+            Ok(())
+        }
+        Some(Commands::DrmInfoToConfig { path }) => {
+            let reader: &mut dyn io::Read = match path {
+                Some(f) => &mut File::open(&f)?,
+                None => &mut stdin(),
+            };
+            let drm_info = DrmInfo::from_json(reader)?;
+
+            drm_info.to_json_writer(stdout())?;
+
             Ok(())
         }
         Some(Commands::List {}) => list_vkms_devices(&configfs_path),
