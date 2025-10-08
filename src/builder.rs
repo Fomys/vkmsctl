@@ -37,7 +37,7 @@ pub struct VkmsDeviceBuilder {
     planes: Vec<PlaneConfig>,
     /// CRTCs of the VKMS device.
     #[validate]
-    crtcs: Vec<CrtcConfig>,
+    pub(crate) crtcs: Vec<CrtcConfig>,
     /// Encoders of the VKMS device.
     #[validate]
     encoders: Vec<EncoderConfig>,
@@ -89,7 +89,7 @@ pub struct CrtcConfig {
     /// `/sys/kernel/config/vkms/<device name>/crtcs/<crtc name>`.
     #[validate(min_length = 1)]
     #[validate(pattern = r"^[a-zA-Z0-9._\- ]+$")]
-    name: String,
+    pub(crate) name: String,
     /// Whether a VKMS CRTC writeback connector is enabled or not, stored in
     /// `crtcs/<crtc name>/writeback`. `false` by default.
     is_writeback_enabled: bool,

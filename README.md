@@ -13,15 +13,17 @@ Command line tool to configure the VKMS Linux kernel driver
 Usage: vkmsctl [OPTIONS] [COMMAND]
 
 Commands:
-  create  Create a new VKMS device
-  list    List all VKMS devices
-  remove  Remove a VKMS device
-  help    Print this message or the help of the given subcommand(s)
+create              Create a new VKMS device
+drm-info-to-config  Read a "drm_info -j" output and generate a vkms configuration from it
+list                List all VKMS devices
+remove              Remove a VKMS device
+help                Print this message or the help of the given subcommand(s)
 
 Options:
       --configfs-path <CONFIGFS_PATH>  Directory were configfs is mounted [default: /sys/kernel/config]
   -h, --help                           Print help
   -V, --version                        Print version
+
 ```
 
 ### Create a new VKMS device
@@ -87,6 +89,20 @@ The structure of the JSON file is the following:
 
 For a more complete example, see [tests/dev1.json](tests/dev1.json).
 
+### Generate configuration from existing drm devices
+
+This command list all existing drm devices and generate a VKMS configuration for
+them.
+
+```bash
+$ drm_info -j | vkmsctl from-drm-info
+[
+    {
+        // Information about the device from drm_info -j output
+    },
+    // Other devices...
+]
+```
 
 ### List all VKMS devices
 
