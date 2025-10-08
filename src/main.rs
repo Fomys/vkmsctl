@@ -42,8 +42,8 @@ pub enum Commands {
 ///
 /// Returns an error if the JSON file is invalid or the VKMS device cannot be built.
 pub fn create_vkms_device(configfs_path: &str, json_path: &str) -> Result<(), io::Error> {
-    let builder = VkmsDeviceBuilder::from_json(configfs_path, json_path)?;
-    builder.build()?;
+    let builder = VkmsDeviceBuilder::from_json(json_path)?;
+    builder.build(configfs_path)?;
 
     Ok(())
 }
@@ -75,7 +75,7 @@ fn list_vkms_devices(configfs_path: &str) -> Result<(), io::Error> {
 /// Returns an error if there is a problem deleting the device from the filesystem.
 fn remove_vkms_device(configfs_path: &str, name: &str) -> Result<(), io::Error> {
     let device = VkmsDeviceBuilder::from_fs(configfs_path, name)?;
-    device.remove()
+    device.remove(configfs_path)
 }
 
 fn main() -> Result<(), io::Error> {
